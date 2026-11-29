@@ -349,17 +349,31 @@ jobs:
         run: npm run check:staged
       # 不用 `napi prepublish`：它按 files 逐项做 isFile() 断言、且不展开 glob，
       # 遇到 "bin"（目录）直接判 missing —— 带 Qt 运行期的平台包发不出去。
-      # 平台包里 bin/ 与 .node 同级，npm publish 会把 bin/ 整个打进 tarball
-      # （本机实测：30 个 bin 文件 + 1 个 .node，压缩后 29MB）。
+      # 平台包里 bin/ 与 .node 同级，npm publish 会把 bin/ 整个打进 tarball。
+      #
+      # 没有 NPM_TOKEN 时自动退化成 --dry-run：整条「拼装 → 体检 → 打包」仍然
+      # 真实执行并打印每个包的内容清单，只是不落到 registry。这样打 tag 就能
+      # 验证发布链路，不必先有凭据。
       - name: Publish platform packages
         run: |
-          npm config set provenance true
-          echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >> ~/.npmrc
+          if [ -z "${NPM_TOKEN:-}" ]; then
+            echo "::warning title=未配置 NPM_TOKEN::本次以 --dry-run 验证发布包内容，不会真正上传"
+            extra="--dry-run"
+          else
+            npm config set provenance true
+            echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >> ~/.npmrc
+            extra=""
+          fi
           # 子包必须先发：主包的 optionalDependencies 指向它们。反过来的话
           # 用户装主包时子包还不存在，npm 会静默跳过（optional），最后缺二进制。
           for dir in npm/*/; do
             echo "=== publishing $dir"
-            ( cd "$dir" && npm publish --access public )
+            ( cd "$dir" && npm publish --access public $extra )
           done
       - name: Publish main package
-        run: npm publish --access public
+        run: |
+          if [ -z "${NPM_TOKEN:-}" ]; then
+            npm publish --dry-run --access public
+          else
+            npm publish --access public
+          fi
