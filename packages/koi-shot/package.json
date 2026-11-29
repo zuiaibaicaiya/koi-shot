@@ -69,15 +69,10 @@
     "version": "napi version && node scripts/sync-platform-versions.mjs"
   },
   "devDependencies": {
-    "@emnapi/core": "^2.0.0-alpha.5",
-    "@emnapi/runtime": "^2.0.0-alpha.5",
     "@napi-rs/cli": "^3.9.1",
-    "@napi-rs/wasm-runtime": "^1.2.4",
     "@oxc-node/core": "^1.0.0",
-    "@tybys/wasm-util": "^0.10.4",
     "ava": "^8.0.1",
     "chalk": "^6.0.0",
-    "emnapi": "^2.0.0-alpha.5",
     "npm-run-all2": "^9.0.3",
     "oxfmt": "^0.80.0",
     "oxlint": "1.83.0",

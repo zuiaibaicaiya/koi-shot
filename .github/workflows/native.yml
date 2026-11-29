@@ -53,7 +53,7 @@ jobs:
       # 都是平台专属二进制 —— 在 Linux/macOS runner 上按 lock 安装会得到一棵
       # 「没有原生 binding」的树（实测 oxlint 直接非 0 退出）。
       # --no-package-lock 让 npm 按当前平台重新解析 optionalDependencies。
-      - run: npm install --no-package-lock --no-audit --no-fund
+      - run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
       - name: oxlint
         run: npm run lint
       - name: cargo fmt
@@ -104,7 +104,7 @@ jobs:
       # 都是平台专属二进制 —— 在 Linux/macOS runner 上按 lock 安装会得到一棵
       # 「没有原生 binding」的树（实测 oxlint 直接非 0 退出）。
       # --no-package-lock 让 npm 按当前平台重新解析 optionalDependencies。
-      - run: npm install --no-package-lock --no-audit --no-fund
+      - run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
 
       - name: Build binding
         run: npx napi build --platform --release --target ${{ matrix.target }} ${{ matrix.cross }}
@@ -183,7 +183,7 @@ jobs:
       # 都是平台专属二进制 —— 在 Linux/macOS runner 上按 lock 安装会得到一棵
       # 「没有原生 binding」的树（实测 oxlint 直接非 0 退出）。
       # --no-package-lock 让 npm 按当前平台重新解析 optionalDependencies。
-      - run: npm install --no-package-lock --no-audit --no-fund
+      - run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
       - uses: actions/download-artifact@v4
         with:
           name: bindings-${{ matrix.suffix }}
@@ -225,7 +225,7 @@ jobs:
       # 都是平台专属二进制 —— 在 Linux/macOS runner 上按 lock 安装会得到一棵
       # 「没有原生 binding」的树（实测 oxlint 直接非 0 退出）。
       # --no-package-lock 让 npm 按当前平台重新解析 optionalDependencies。
-      - run: npm install --no-package-lock --no-audit --no-fund
+      - run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
       - uses: actions/download-artifact@v4
         with:
           path: packages/koi-shot/artifacts
