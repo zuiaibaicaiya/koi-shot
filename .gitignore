@@ -18,3 +18,9 @@ dist/
 # 本地产物 / 个人记忆，不进仓库
 .workbuddy/
 dist-electron/
+
+# 临时 API 响应
+.c.json
+.j.json
+.r.json
+.a.json

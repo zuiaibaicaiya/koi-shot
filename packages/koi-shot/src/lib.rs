@@ -778,9 +778,10 @@ fn locate_core() -> Result<PathBuf> {
 /// 本 .node 所在的目录。
 ///
 /// 不用 `current_exe()`：那返回宿主进程（node / electron）的路径，不是插件的。
-/// Windows 上用 GetModuleHandleExW(FROM_ADDRESS) 反查自身模块；其它平台返回 None，
-/// 让调用方走显式路径 —— 猜一个错的路径比报错更难查。
+/// Windows 用 GetModuleHandleExW(FROM_ADDRESS) 反查自身模块；Unix（macOS /
+/// Linux）用 `dladdr` —— 传本模块内任意函数地址即可拿到所属映像的路径。
 #[cfg(windows)]
+#[inline(never)]
 fn module_dir() -> Option<PathBuf> {
   #[link(name = "kernel32")]
   extern "system" {
@@ -807,7 +808,43 @@ fn module_dir() -> Option<PathBuf> {
   }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+#[inline(never)]
+fn module_dir() -> Option<PathBuf> {
+  use std::ffi::CStr;
+  use std::os::raw::{c_char, c_int, c_void};
+
+  /* glibc 与 macOS 的 Dl_info 布局一致 */
+  #[repr(C)]
+  struct DlInfo {
+    dli_fname: *const c_char,
+    dli_fbase: *mut c_void,
+    dli_sname: *const c_char,
+    dli_saddr: *mut c_void,
+  }
+
+  extern "C" {
+    fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+  }
+
+  let mut info = DlInfo {
+    dli_fname: std::ptr::null(),
+    dli_fbase: std::ptr::null_mut(),
+    dli_sname: std::ptr::null(),
+    dli_saddr: std::ptr::null_mut(),
+  };
+  // inline(never) 保证这个地址确实落在 .node 自己的映像里
+  let address = module_dir as *const () as *const c_void;
+  unsafe {
+    if dladdr(address, &mut info) == 0 || info.dli_fname.is_null() {
+      return None;
+    }
+    let path = CStr::from_ptr(info.dli_fname).to_str().ok()?;
+    PathBuf::from(path).parent().map(|dir| dir.to_path_buf())
+  }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn module_dir() -> Option<PathBuf> {
   None
 }
