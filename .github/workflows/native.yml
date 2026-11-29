@@ -140,26 +140,46 @@ jobs:
         # 用 Node 而不是 bash：Windows runner 上 tar 的 -C 参数是 Windows 绝对路径，
         # 与 MSYS 的路径转换会打架（实测 win32 连快照都没解出来，Linux/mac 正常）。
         run: node scripts/fetch-koishot.mjs
-      # Windows runner 自带 Python 3.15，而 install-qt-action 3.3.x 的 aqtinstall
-      # 在这么新的解释器上直接 exit 1（Linux/mac 的 Python 较旧，同一 action 正常）。
-      # 固定到 3.12 —— aqtinstall 稳定支持的版本。
+      # 不用 jurplel/install-qt-action：它在 Windows 上会拿 runner 自带的
+      # Python 3.15（绝对路径写死在 action 里，setup-python 也改不动），
+      # aqtinstall 3.3 不支持这个版本，直接 exit 1。这里直接调 aqtinstall，
+      # 用 setup-python 装好的 3.12，host/arch 自己映射，三平台一套逻辑。
       - uses: actions/setup-python@v5
-        if: ${{ runner.os == 'Windows' && steps.koi.outputs.available == 'true' }}
+        if: ${{ steps.koi.outputs.available == 'true' }}
         with:
           python-version: '3.12'
       - name: Install Qt
         if: ${{ steps.koi.outputs.available == 'true' }}
-        uses: jurplel/install-qt-action@v4
-        with:
-          # 必须 6.12.1：实测 Qt 官方仓库里 qt6_6120 只有 Windows 的 msvc2022_64，
-          # linux_x64 / mac_x64 的 qt6_6120 目录是空的 —— 6.12.0 从未在这两个平台
-          # 发布二进制包，aqt 会直接失败。
-          version: '6.12.1'
-          # 只要 addons 里的 qtmultimedia。qtsvg 与 qttools（LinguistTools 在这里）
-          # 属于 base 包：其 DownloadableArchives 明确含 qtsvg-*.7z / qttools-*.7z。
-          # 把它们写进 modules 会让 aqt 去找 qt.qt6.6121.addons.qtsvg（不存在）而报错。
-          modules: 'qtmultimedia'
-          cache: true
+        shell: bash
+        env:
+          # 必须 6.12.1：实测官方仓库里 qt6_6120 只有 Windows 的 msvc2022_64，
+          # linux_x64 / mac_x64 的 qt6_6120 目录是空的，6.12.0 从未在这两个平台
+          # 发布二进制包。modules 只要 qtmultimedia —— qtsvg 与 qttools
+          # （LinguistTools 在这里）属于 base 包，写进 modules 会让 aqt 去找
+          # 不存在的 qt.qt6.6121.addons.qtsvg。
+          QT_VERSION: '6.12.1'
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet --disable-pip-version-check aqtinstall
+          case "$RUNNER_OS" in
+            Windows) host=windows; arch=win64_msvc2022_64 ;;
+            macOS)   host=mac;     arch=clang_64 ;;
+            Linux)
+              host=linux
+              case "$(uname -m)" in
+                aarch64|arm64) arch=linux_gcc_arm64 ;;
+                *)             arch=linux_gcc_64 ;;
+              esac
+              ;;
+            *) echo "unsupported runner: $RUNNER_OS"; exit 1 ;;
+          esac
+          echo "install-qt: $host desktop $QT_VERSION $arch"
+          python -m aqt install-qt "$host" desktop "$QT_VERSION" "$arch" \
+            --modules qtmultimedia --outputdir "$RUNNER_TEMP/Qt"
+          qt_dir="$RUNNER_TEMP/Qt/$QT_VERSION/$arch"
+          test -d "$qt_dir" || { echo "Qt 不在预期路径：$qt_dir"; ls -R "$RUNNER_TEMP/Qt" | head -30; exit 1; }
+          echo "QT_ROOT_DIR=$qt_dir" >> "$GITHUB_ENV"
+          echo "$qt_dir/bin" >> "$GITHUB_PATH"
       # KoiShot 的 CMake 在 Linux 上要 X11/xcb、fontconfig、ALSA；Qt 的 xcb 平台插件
       # 还依赖一串 libxcb-*，少一个就是 QApplication 构造失败。
       # ninja-build：KoiShot 有 ~400 个 TU，2 核 runner 上 make 串行会跑到超时。
