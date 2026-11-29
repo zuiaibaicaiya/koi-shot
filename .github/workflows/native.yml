@@ -164,12 +164,19 @@ jobs:
 
           # 兜底：仓库内快照。Gitee 对海外 runner 匿名访问是 403（连
           # repository/archive 也是），所以这条路才是 CI 实际走的那条。
-          snapshot=native/vendor/koishot-src.tar.gz
+          snapshot="$PWD/native/vendor/koishot-src.tar.gz"
           if [ -f "$snapshot" ]; then
             echo "→ 使用仓库内源码快照 $snapshot"
-            tar -xzf "$snapshot" -C "$GITHUB_WORKSPACE"
-            echo "source=snapshot" >> "$GITHUB_OUTPUT"
-            exit 0
+            # 不能用 tar -C "$GITHUB_WORKSPACE"：Windows runner 上它形如 D:\a\...，
+            # 交给 tar 会被当成相对路径而失败（实测 win32 这一步就是死在这）。
+            # 先 cd 再解压，路径交给 bash 处理。
+            ( cd "$GITHUB_WORKSPACE" && tar -xzf "$snapshot" )
+            if [ -f "$GITHUB_WORKSPACE/KoiShot/CMakeLists.txt" ]; then
+              echo "source=snapshot" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::warning::快照已解压但找不到 KoiShot/CMakeLists.txt"
+            exit 1
           fi
 
           echo "::warning::取不到 KoiShot 源码（无 KOISHOT_REPO、Gitee 不可达、也没有快照）；本次只出 .node"
@@ -183,9 +190,14 @@ jobs:
         if: ${{ steps.koi.outcome == 'success' }}
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.12.0'
-          # KoiShot 的 find_package 需要 Svg / Multimedia / LinguistTools
-          modules: 'qtmultimedia qtsvg qttools'
+          # 必须 6.12.1：实测 Qt 官方仓库里 qt6_6120 只有 Windows 的 msvc2022_64，
+          # linux_x64 / mac_x64 的 qt6_6120 目录是空的 —— 6.12.0 从未在这两个平台
+          # 发布二进制包，aqt 会直接失败。
+          version: '6.12.1'
+          # 只要 addons 里的 qtmultimedia。qtsvg 与 qttools（LinguistTools 在这里）
+          # 属于 base 包：其 DownloadableArchives 明确含 qtsvg-*.7z / qttools-*.7z。
+          # 把它们写进 modules 会让 aqt 去找 qt.qt6.6121.addons.qtsvg（不存在）而报错。
+          modules: 'qtmultimedia'
           cache: true
       # KoiShot 的 CMake 在 Linux 上要 X11/xcb、fontconfig、ALSA；Qt 的 xcb 平台插件
       # 还依赖一串 libxcb-*，少一个就是 QApplication 构造失败。
