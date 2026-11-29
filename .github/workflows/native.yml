@@ -140,6 +140,13 @@ jobs:
         # 用 Node 而不是 bash：Windows runner 上 tar 的 -C 参数是 Windows 绝对路径，
         # 与 MSYS 的路径转换会打架（实测 win32 连快照都没解出来，Linux/mac 正常）。
         run: node scripts/fetch-koishot.mjs
+      # Windows runner 自带 Python 3.15，而 install-qt-action 3.3.x 的 aqtinstall
+      # 在这么新的解释器上直接 exit 1（Linux/mac 的 Python 较旧，同一 action 正常）。
+      # 固定到 3.12 —— aqtinstall 稳定支持的版本。
+      - uses: actions/setup-python@v5
+        if: ${{ runner.os == 'Windows' && steps.koi.outputs.available == 'true' }}
+        with:
+          python-version: '3.12'
       - name: Install Qt
         if: ${{ steps.koi.outputs.available == 'true' }}
         uses: jurplel/install-qt-action@v4
