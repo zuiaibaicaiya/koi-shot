@@ -17,7 +17,7 @@
  *   3. 自检平台插件是否到位（缺了宿主进程会直接 abort，且 JS 侧看不到异常）。
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -156,14 +156,53 @@ function deployQt(target, corePath, coreName) {
   }
 
   if (isMac) {
-    const tool = join(qtPrefix, 'bin', 'macdeployqt')
-    if (!existsSync(tool)) {
-      console.warn(`[koi-shot] 未找到 macdeployqt（${tool}）`)
+    /* 不用 macdeployqt：它只接受 **.app bundle**，传裸 dylib 会直接
+       "Error: Could not find app bundle"（CI 实测踩到）。
+       改成手工铺，靠 framework 自身的相对 rpath 工作：
+         - Qt 的 *.framework 二进制 install_name 是 @rpath/QtCore.framework/…，
+           其 LC_RPATH 是 @loader_path/../../..（从 Versions/A 回到 framework 根的
+           上一级）。全部平级拷到 bin/ 后，这条相对路径正好指向 bin/，
+           所以 framework 之间能互相解析。
+         - koishot_core 的 LC_RPATH 是 @loader_path（见 KoiShotEmbed.cmake），
+           同样落在 bin/，因此 @rpath/QtCore.framework/… 也能解析。
+         - 插件放在 bin/<group>/，它自己的 rpath 指向 Qt 安装根，搬过来后指不到
+           bin/，补一条 @loader_path/..。 */
+    const qtLib = join(qtPrefix, 'lib')
+    if (!existsSync(qtLib)) {
+      console.warn(`[koi-shot] 找不到 Qt 库目录：${qtLib}`)
       return
     }
-    /* macdeployqt 会拷 Frameworks 并改写 install_name 为 @executable_path/…，
-       对我们的 dylib 要靠 -libpath 告诉它 Qt 库在哪。 */
-    run(tool, [join(target, coreName), `-libpath=${join(qtPrefix, 'lib')}`, '-always-overwrite'])
+    let frameworks = 0
+    let dylibs = 0
+    for (const entry of readdirSync(qtLib)) {
+      if (entry.endsWith('.framework')) {
+        cpSync(join(qtLib, entry), join(target, entry), { recursive: true })
+        frameworks += 1
+      } else if (entry.endsWith('.dylib')) {
+        copyFileSync(join(qtLib, entry), join(target, entry))
+        dylibs += 1
+      }
+    }
+
+    const pluginGroups = [
+      'platforms', 'imageformats', 'styles', 'iconengines',
+      'multimedia', 'tls', 'networkinformation', 'generic',
+    ]
+    let plugins = 0
+    for (const group of pluginGroups) {
+      const source = join(qtPrefix, 'plugins', group)
+      if (!existsSync(source)) continue
+      const dest = join(target, group)
+      mkdirSync(dest, { recursive: true })
+      for (const entry of readdirSync(source)) {
+        if (!entry.endsWith('.dylib')) continue
+        const destFile = join(dest, entry)
+        copyFileSync(join(source, entry), destFile)
+        spawnSync('install_name_tool', ['-add_rpath', '@loader_path/..', destFile], { stdio: 'ignore' })
+        plugins += 1
+      }
+    }
+    console.log(`[koi-shot] macOS 手工部署：${frameworks} 个 framework + ${dylibs} 个 dylib + ${plugins} 个插件`)
     return
   }
 
