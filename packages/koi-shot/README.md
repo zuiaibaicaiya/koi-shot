@@ -219,44 +219,56 @@ objdump -T koi-shot.linux-x64-gnu.node | grep -o 'GLIBC_[0-9.]*' | sort -Vu | ta
 
 这是拿到 **macOS / Linux 产物**最省事的路：三个平台各用原生 runner，不需要交叉编译。
 
-### 1. 先让 KoiShot 在 CI 里可达
+### 1. KoiShot 源码从哪来
 
-本仓库只含 npm 包，Qt 源码在另一个仓库。二选一：
+Qt 源码在另一个仓库（Gitee）。GitHub 的 runner 在境外，实测对 Gitee 的
+`git clone` 与 `repository/archive` 都拿不到内容（后者匿名访问直接 403），
+所以仓库里带了一份**源码快照**：
 
-```bash
-# A) 子模块（推荐：版本可钉死，CI 已配 submodules: recursive）
-git submodule add git@github.com:<you>/KoiShot.git KoiShot
-git commit -m "chore: add KoiShot as submodule"
-
-# B) 独立私有仓库：在仓库 Settings 里配
-#    Variables: KOISHOT_REPO = <you>/KoiShot
-#    Secrets:   KOISHOT_TOKEN = 有 repo 读权限的 PAT
+```
+packages/koi-shot/native/vendor/koishot-src.tar.gz   ~3.2MB（约 520 个文件）
+packages/koi-shot/native/vendor/koishot-src.txt      记录 commit
 ```
 
-两种情况 CI 都会把源码放到 `$GITHUB_WORKSPACE/KoiShot`，并向
-`build:native --stage` 传 `KOISHOT_SOURCE` / `QT_PREFIX`。
+CI 按优先级取源码：
 
-### 2. 推送
+1. 仓库变量 `KOISHOT_REPO`（可指向 GitHub 镜像，境外最可靠）
+2. Gitee 上游（clone 成功就用）
+3. 仓库内快照 ← 目前实际走的是这条
+
+更新上游后重打快照：
 
 ```bash
-git remote add origin git@github.com:<you>/koi-shot.git
-git add -A && git commit -m "feat: native capture bindings"
-git push -u origin master
+cd packages/koi-shot
+npm run vendor:koishot        # 默认读 ../../../KoiShot
 ```
 
-`push` 到 main/master 或开 PR 会触发**仓库根**的 `.github/workflows/native.yml`。
+快照是只读副本，不改 KoiShot 任何代码；`git archive` 只导出已提交内容，
+工作区有未提交改动时脚本会告警。
+
+### 2. Qt 版本与模块
+
+装 **6.12.1**，不是 6.12.0：官方仓库里 `qt6_6120` 只有 Windows 的
+`msvc2022_64`，`linux_x64` / `mac_x64` 下的 `qt6_6120` 目录是空的 ——
+6.12.0 从未在这两个平台发布二进制包。
+
+`modules` 只写 `qtmultimedia`。**`qtsvg` 与 `qttools`（`LinguistTools` 在这里）
+属于 base 包**：三个平台的 base 包 `DownloadableArchives` 都含 `qtsvg-*.7z` /
+`qttools-*.7z`。把它们写进 modules 会让 aqt 去找不存在的
+`qt.qt6.6121.addons.qtsvg` 而报错。
 
 ### 3. CI 会做什么
 
 | 任务 | 内容 |
 |---|---|
-| `lint` | oxlint + cargo fmt + clippy + **`cross:check`（5 个目标 cargo check）** |
-| `build`（5 个 runner） | `napi build --target <triple>` + `build:native --stage` + 上传 `bindings-*` / `native-*` |
-| `test-*` | 下载产物后 `npm test` |
-| `publish` | 提交信息是版本号（如 `1.0.0`）时：`assemble` → `check:staged` → `napi prepublish` |
+| `check` | oxlint + cargo fmt + clippy + `cross:check`（5 个目标 cargo check） |
+| `build`（5 个 runner） | `napi build` → 上传 `bindings-*`；再取 KoiShot → 装 Qt → `build:native --stage` → 上传 `native-*` |
+| `smoke`（3 个） | 按发布布局摆好 `.node` + `bin/`，`isSupported()` 真 dlopen 一次 |
+| `publish` | 打 tag 时：`assemble` → `check:staged` → 逐包 `npm publish` |
 
-Qt 由 `jurplel/install-qt-action` 装（6.8.2 + qtmultimedia / qtsvg / qttools）；
-Linux runner 额外 apt 安装 xcb / fontconfig / ALSA 等系统库。
+runner 选择有讲究：`macos-latest` 已是 macOS 26 **arm64**，所以 darwin-x64 落在
+`macos-15-intel`；Linux 用 `ubuntu-22.04` 而非 `-latest`（后者已 24.04/26.04，
+编出的 `.so` 会依赖更高的 glibc）。
 
 ### 4. 发布
 
@@ -265,13 +277,12 @@ npm version 1.0.1     # 同步主包与 5 个平台子包的版本
 git push --follow-tags
 ```
 
-提交信息里出现 `1.0.1` 时 publish 作业会跑，并在发布前用 `check:staged`
-核对每个平台包的 `.node` + `bin/` + 平台插件。需要配置 `secrets.NPM_TOKEN`，
-且 `@koi-shot` 这个 scope 必须已存在。
+**必须用 `npm publish` 逐包发，不能用 `napi prepublish`**：后者按 `files`
+逐项做 `isFile()` 断言、且不展开 glob，遇到 `"bin"`（目录）直接判
+`missing bin` —— 带 Qt 运行期的平台包发不出去。顺序是先 5 个子包、再主包，
+因为主包的 `optionalDependencies` 指向它们。
 
-> 尚未在真实 runner 上验证：Linux 的 Qt 手工部署（`build-native.mjs` 里拷
-> `lib*.so*` + 插件组）、macOS 的 `macdeployqt`。第一次跑建议先手动
-> `workflow_dispatch`，只看 `build` 三个平台是否都出到 `native-*` 产物。
+需要 `secrets.NPM_TOKEN`，且 `@koi-shot` 这个 scope 必须已存在并归发布账号所有。
 
 ## 结构
 
@@ -282,8 +293,10 @@ packages/koi-shot/
     KoiShotEmbed.cmake  注入式构建模块（不改 KoiShot 的 CMakeLists）
     build-windows.cmd   vswhere → vcvars → cmake → ninja
     embed/              对象图、会话、编码、C ABI、平台适配
+    vendor/             KoiShot 源码快照（CI 用，3.2MB tar.gz）
   npm/<suffix>/         5 个平台子包的 package.json（二进制由构建产出，不入库）
-  scripts/build-native.mjs       构建 + 收产物 + windeployqt + 自检
+  scripts/build-native.mjs       构建 + 收产物 + 部署 Qt 运行期 + 自检
+  scripts/vendor-koishot.mjs     重打 KoiShot 源码快照
   scripts/assemble-artifacts.mjs 把各平台 bin/ 与 .node 拼进 npm/<suffix>/
   scripts/check-staged.mjs       发布前体检
   scripts/sync-platform-versions.mjs
