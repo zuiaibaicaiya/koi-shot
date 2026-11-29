@@ -109,6 +109,13 @@ jobs:
       - name: Build binding
         run: npx napi build --platform --release --target ${{ matrix.target }} ${{ matrix.cross }}
 
+      - name: Upload binding
+        uses: actions/upload-artifact@v4
+        with:
+          name: bindings-${{ matrix.suffix }}
+          path: packages/koi-shot/koi-shot.*.node
+          if-no-files-found: error
+
       # ── Qt 侧动态库（可选，取决于 KoiShot 是否可达）───────────────────
       - name: Checkout KoiShot core (cross-repo fallback)
         if: ${{ hashFiles('KoiShot/CMakeLists.txt') == '' && vars.KOISHOT_REPO != '' }}
@@ -121,7 +128,7 @@ jobs:
         if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.2'
+          version: '6.12.0'
           modules: 'qtmultimedia qtsvg qttools'
           cache: true
       # KoiShot 的 CMake 在 Linux 上要 X11/xcb、fontconfig、ALSA；Qt 的 xcb 平台插件
@@ -145,12 +152,6 @@ jobs:
           QT_PREFIX: ${{ env.QT_ROOT_DIR }}
         run: npm run build:native -- --stage
 
-      - name: Upload binding
-        uses: actions/upload-artifact@v4
-        with:
-          name: bindings-${{ matrix.suffix }}
-          path: packages/koi-shot/koi-shot.*.node
-          if-no-files-found: error
       - name: Upload native runtime
         if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
         uses: actions/upload-artifact@v4
