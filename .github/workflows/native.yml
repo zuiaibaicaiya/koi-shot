@@ -48,7 +48,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - run: npm ci
+      # 不用 npm ci：这个 lock 是在 Windows 上生成的，只记录了 win32 的可选依赖
+      # （@oxlint/binding-*、@napi-rs/cli、@oxc-node/core 都是平台专属二进制）。
+      # 在 Linux/macOS runner 上 npm ci 会装出「没有原生 binding」的树，oxlint 直接失败。
+      # npm install 会按当前平台补齐这些 optionalDependencies。
+      - run: npm install --no-audit --no-fund
       - name: oxlint
         run: npm run lint
       - name: cargo fmt
@@ -94,7 +98,11 @@ jobs:
             ~/.cargo/git/db/
             packages/koi-shot/target/
           key: ${{ matrix.target }}-cargo-${{ hashFiles('packages/koi-shot/Cargo.lock') }}
-      - run: npm ci
+      # 不用 npm ci：这个 lock 是在 Windows 上生成的，只记录了 win32 的可选依赖
+      # （@oxlint/binding-*、@napi-rs/cli、@oxc-node/core 都是平台专属二进制）。
+      # 在 Linux/macOS runner 上 npm ci 会装出「没有原生 binding」的树，oxlint 直接失败。
+      # npm install 会按当前平台补齐这些 optionalDependencies。
+      - run: npm install --no-audit --no-fund
 
       - name: Build binding
         run: npx napi build --platform --release --target ${{ matrix.target }} ${{ matrix.cross }}
@@ -168,7 +176,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - run: npm ci
+      # 不用 npm ci：这个 lock 是在 Windows 上生成的，只记录了 win32 的可选依赖
+      # （@oxlint/binding-*、@napi-rs/cli、@oxc-node/core 都是平台专属二进制）。
+      # 在 Linux/macOS runner 上 npm ci 会装出「没有原生 binding」的树，oxlint 直接失败。
+      # npm install 会按当前平台补齐这些 optionalDependencies。
+      - run: npm install --no-audit --no-fund
       - uses: actions/download-artifact@v4
         with:
           name: bindings-${{ matrix.suffix }}
@@ -205,7 +217,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: packages/koi-shot/package-lock.json
-      - run: npm ci
+      # 不用 npm ci：这个 lock 是在 Windows 上生成的，只记录了 win32 的可选依赖
+      # （@oxlint/binding-*、@napi-rs/cli、@oxc-node/core 都是平台专属二进制）。
+      # 在 Linux/macOS runner 上 npm ci 会装出「没有原生 binding」的树，oxlint 直接失败。
+      # npm install 会按当前平台补齐这些 optionalDependencies。
+      - run: npm install --no-audit --no-fund
       - uses: actions/download-artifact@v4
         with:
           path: packages/koi-shot/artifacts
