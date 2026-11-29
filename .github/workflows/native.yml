@@ -275,14 +275,35 @@ jobs:
         continue-on-error: true
       # 只有拿到 native-<suffix> 产物时才真正验证（KoiShot 未接入 CI 时这一步会跳过）。
       # isSupported() 会 dlopen koishot_core 并解析 Qt 依赖 —— 不需要显示器，正好适合 CI。
+      # smoke 是独立 job，不会继承 build 的 apt 结果。libkoishot_core.so 链了
+      # Qt6Gui，加载时要 libxkbcommon / libGL / fontconfig 等运行时库，
+      # 缺一个 dlopen 就失败（表现为「加载失败」而不是编译错）。
+      - name: Install Linux runtime dependencies
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-xcb1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 libgl1 libglu1-mesa libfontconfig1 \
+            libfreetype6 libpulse0 libasound2
       - name: Verify native core loads
         if: ${{ hashFiles('packages/koi-shot/bin/**') != '' }}
         run: |
+          # 失败原因走 ::error:: —— job 日志匿名读不到，annotation 可以
           node -e "
-            const k = require('./index.js');
-            const info = k.isSupported();
-            if (!info.supported) { console.error('原生库加载失败：' + info.reason); process.exit(1); }
-            console.log('原生库加载成功');
+            try {
+              const k = require('./index.js');
+              const info = k.isSupported();
+              if (!info.supported) {
+                console.log('::error title=原生库加载失败::' + (info.reason || 'unknown'));
+                process.exit(1);
+              }
+              console.log('原生库加载成功');
+            } catch (e) {
+              console.log('::error title=require 失败::' + String(e.message).split('\n')[0]);
+              process.exit(1);
+            }
           "
       - name: Native runtime not available
         if: ${{ hashFiles('packages/koi-shot/bin/**') == '' }}
