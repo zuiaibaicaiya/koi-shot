@@ -62,10 +62,11 @@
     "format:rs": "cargo fmt",
     "lint": "oxlint .",
     "postinstall": "node scripts/patch-napi-cli.mjs",
-    "prepublishOnly": "node scripts/check-staged.mjs && napi prepublish -t npm",
+    "prepublishOnly": "node scripts/check-staged.mjs",
     "preversion": "napi build --platform && git add .",
     "sync:versions": "node scripts/sync-platform-versions.mjs",
     "test": "ava",
+    "vendor:koishot": "node scripts/vendor-koishot.mjs",
     "version": "napi version && node scripts/sync-platform-versions.mjs"
   },
   "devDependencies": {

@@ -125,10 +125,10 @@ jobs:
           path: packages/koi-shot/koi-shot.*.node
           if-no-files-found: error
 
-      # ── Qt 侧动态库（取决于 KoiShot 源码能否取到）─────────────────────
-      # 先把 KoiShot 源码抓到 <workspace>/KoiShot。两个来源，按优先级：
-      #   1) 仓库变量 KOISHOT_REPO（可指向 GitHub 镜像，对海外 runner 最可靠）
-      #   2) Gitee 上游
+      # 先把 KoiShot 源码抓到 <workspace>/KoiShot。三个来源，按优先级：
+      #   1) 仓库变量 KOISHOT_REPO（指向 GitHub 镜像最可靠）
+      #   2) Gitee 上游（海外 runner 实测拿不到，见下）
+      #   3) 仓库内的源码快照 native/vendor/koishot-src.tar.gz
       # 用 continue-on-error + id，后续步骤靠 steps.koi.outcome 判断，
       # 这样取不到源码时不会连累 .node 的构建与上传。
       - name: Fetch KoiShot source
@@ -137,8 +137,12 @@ jobs:
         shell: bash
         run: |
           set -u
+          # 慢连接自动放弃，否则 Gitee 的挂起会把这一步拖到超时
+          export GIT_HTTP_LOW_SPEED_LIMIT=1000
+          export GIT_HTTP_LOW_SPEED_TIME=20
+
           clone_ok() {
-            echo "→ 尝试 $1"
+            echo "→ 尝试 git clone $1"
             if git clone --depth 1 "$1" KoiShot 2>&1; then
               echo "source=$1" >> "$GITHUB_OUTPUT"
               return 0
@@ -146,6 +150,7 @@ jobs:
             rm -rf KoiShot
             return 1
           }
+
           if [ -n "${{ vars.KOISHOT_REPO }}" ]; then
             repo="${{ vars.KOISHOT_REPO }}"
             case "$repo" in
@@ -154,9 +159,26 @@ jobs:
             esac
             clone_ok "$url" && exit 0
           fi
+
           clone_ok "https://gitee.com/zuiaibaicaiya/KoiShot.git" && exit 0
-          echo "::warning::取不到 KoiShot 源码（Gitee 对海外 runner 可能不可达）；本次只出 .node"
+
+          # 兜底：仓库内快照。Gitee 对海外 runner 匿名访问是 403（连
+          # repository/archive 也是），所以这条路才是 CI 实际走的那条。
+          snapshot=native/vendor/koishot-src.tar.gz
+          if [ -f "$snapshot" ]; then
+            echo "→ 使用仓库内源码快照 $snapshot"
+            tar -xzf "$snapshot" -C "$GITHUB_WORKSPACE"
+            echo "source=snapshot" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "::warning::取不到 KoiShot 源码（无 KOISHOT_REPO、Gitee 不可达、也没有快照）；本次只出 .node"
           exit 1
+      - name: Report KoiShot source
+        if: ${{ steps.koi.outcome == 'success' }}
+        run: |
+          echo "KoiShot 来源: ${{ steps.koi.outputs.source }}"
+          grep -E '^(commit|generated):' packages/koi-shot/native/vendor/koishot-src.txt 2>/dev/null || true
       - name: Install Qt
         if: ${{ steps.koi.outcome == 'success' }}
         uses: jurplel/install-qt-action@v4
@@ -257,7 +279,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # provenance 需要 OIDC
       id-token: write
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -285,10 +310,19 @@ jobs:
         run: npm run assemble
       - name: Verify staged packages
         run: npm run check:staged
-      - name: Publish
+      # 不用 `napi prepublish`：它按 files 逐项做 isFile() 断言、且不展开 glob，
+      # 遇到 "bin"（目录）直接判 missing —— 带 Qt 运行期的平台包发不出去。
+      # 平台包里 bin/ 与 .node 同级，npm publish 会把 bin/ 整个打进 tarball
+      # （本机实测：30 个 bin 文件 + 1 个 .node，压缩后 29MB）。
+      - name: Publish platform packages
         run: |
           npm config set provenance true
           echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >> ~/.npmrc
-          npm publish --access public
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # 子包必须先发：主包的 optionalDependencies 指向它们。反过来的话
+          # 用户装主包时子包还不存在，npm 会静默跳过（optional），最后缺二进制。
+          for dir in npm/*/; do
+            echo "=== publishing $dir"
+            ( cd "$dir" && npm publish --access public )
+          done
+      - name: Publish main package
+        run: npm publish --access public

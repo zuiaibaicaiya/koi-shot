@@ -14,3 +14,7 @@
 *.dylib binary
 *.so binary
 *.wasm binary
+
+# CI 用的 KoiShot 源码快照：必须字节一致，eol 转换会让 tar 解压失败
+*.tar.gz binary
+*.tgz binary

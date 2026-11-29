@@ -14,7 +14,7 @@
  * 在加载阶段失败 —— 而 `npm publish` 本身不会报错，所以必须在发布前拼好并体检。
  */
 import { cpSync, existsSync, readdirSync, readFileSync, renameSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -38,14 +38,18 @@ for (const suffix of suffixes) {
     continue
   }
 
-  // 1) bin/：Qt 运行期
-  const binSource = join(nativeRoot, `native-${suffix}`, 'bin')
-  if (existsSync(binSource)) {
+  // 1) bin/：Qt 运行期。
+  // upload-artifact 的 path 是 `.../<suffix>/bin`，产物里**不再套一层 bin**，
+  // 下载到 native-artifacts/ 后就是 native-<suffix>/<文件>。两种布局都认，
+  // 免得改一次 workflow 就得改这里。
+  const artifactRoot = join(nativeRoot, `native-${suffix}`)
+  const binSource = existsSync(join(artifactRoot, 'bin')) ? join(artifactRoot, 'bin') : artifactRoot
+  if (existsSync(binSource) && readdirSync(binSource).length > 0) {
     cpSync(binSource, join(target, 'bin'), { recursive: true })
-    console.log(`[koi-shot] ${suffix}: bin/ 已拼入`)
+    console.log(`[koi-shot] ${suffix}: bin/ 已拼入（来自 ${relative(pkgRoot, binSource)}）`)
     copied += 1
   } else {
-    console.warn(`[koi-shot] ${suffix}: 没有 native-${suffix}/bin（该平台没构建原生库？）`)
+    console.warn(`[koi-shot] ${suffix}: 没有 native-${suffix} 产物（该平台没构建原生库？）`)
   }
 
   // 2) .node：napi artifacts 通常已经放好了，这里兜一层「还在别处」的情况

@@ -1,0 +1,4 @@
+commit: a3e50eb3157f1d6ebe85d690802a08909bd92639
+generated: 2026-11-29T12:07:48.632Z
+tool: git archive --format=tar --prefix=KoiShot/ HEAD | gzip -9
+note: CI 用这份快照构建 Qt 侧动态库；更新 KoiShot 后请重跑 npm run vendor:koishot
