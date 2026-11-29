@@ -24,7 +24,10 @@ on:
 
 env:
   CARGO_INCREMENTAL: '1'
-  MACOSX_DEPLOYMENT_TARGET: '10.13'
+  # 10.13 是 napi-rs 模板的默认值，但 Qt 6.12 最低要 macOS 12 —— CMake 会把
+  # 同名环境变量继承成 CMAKE_OSX_DEPLOYMENT_TARGET，拿 10.13 去链接 Qt 的
+  # dylib 在 macOS 上会直接失败。
+  MACOSX_DEPLOYMENT_TARGET: '12.0'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -73,16 +76,22 @@ jobs:
       matrix:
         include:
           - { host: windows-latest, target: x86_64-pc-windows-msvc, suffix: win32-x64-msvc }
-          - { host: macos-latest, target: x86_64-apple-darwin, suffix: darwin-x64 }
-          - { host: macos-latest, target: aarch64-apple-darwin, suffix: darwin-arm64 }
-          - { host: ubuntu-latest, target: x86_64-unknown-linux-gnu, suffix: linux-x64-gnu, cross: '--use-napi-cross' }
-          - { host: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, suffix: linux-arm64-gnu, cross: '--use-napi-cross' }
+          # macos-latest 现在指向 macOS 26 (arm64)。darwin-x64 必须落在 Intel
+          # runner 上，否则要在 arm64 上交叉出 x86_64，Qt 侧还得额外传
+          # CMAKE_OSX_ARCHITECTURES —— 多一处能出错的地方。
+          - { host: macos-15-intel, target: x86_64-apple-darwin, suffix: darwin-x64 }
+          - { host: macos-15, target: aarch64-apple-darwin, suffix: darwin-arm64 }
+          # 不用 ubuntu-latest：它已是 24.04/26.04，编出的 koishot_core.so 会依赖
+          # 更高的 glibc。22.04 是仍受支持的最老 LTS，产物兼容面最大。
+          - { host: ubuntu-22.04, target: x86_64-unknown-linux-gnu, suffix: linux-x64-gnu, cross: '--use-napi-cross' }
+          - { host: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, suffix: linux-arm64-gnu, cross: '--use-napi-cross' }
     runs-on: ${{ matrix.host }}
     steps:
+      # 不要 submodules: recursive。KoiShot 在 Gitee，子模块拉取一旦失败（海外
+      # runner 访问 Gitee 并不可靠），整个 job 会在 checkout 阶段就挂掉 —— 一行代码
+      # 都没编。实测 5 个平台全部失败在这里。拆成独立步骤后，取不到源码只是跳过
+      # Qt 部分，.node 照样产出。
       - uses: actions/checkout@v7
-        with:
-          # KoiShot 作为子模块时这一步就把 Qt 源码取下来了；没有子模块时 no-op
-          submodules: recursive
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -116,35 +125,64 @@ jobs:
           path: packages/koi-shot/koi-shot.*.node
           if-no-files-found: error
 
-      # ── Qt 侧动态库（可选，取决于 KoiShot 是否可达）───────────────────
-      - name: Checkout KoiShot core (cross-repo fallback)
-        if: ${{ hashFiles('KoiShot/CMakeLists.txt') == '' && vars.KOISHOT_REPO != '' }}
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ vars.KOISHOT_REPO }}
-          token: ${{ secrets.KOISHOT_TOKEN }}
-          path: KoiShot
+      # ── Qt 侧动态库（取决于 KoiShot 源码能否取到）─────────────────────
+      # 先把 KoiShot 源码抓到 <workspace>/KoiShot。两个来源，按优先级：
+      #   1) 仓库变量 KOISHOT_REPO（可指向 GitHub 镜像，对海外 runner 最可靠）
+      #   2) Gitee 上游
+      # 用 continue-on-error + id，后续步骤靠 steps.koi.outcome 判断，
+      # 这样取不到源码时不会连累 .node 的构建与上传。
+      - name: Fetch KoiShot source
+        id: koi
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -u
+          clone_ok() {
+            echo "→ 尝试 $1"
+            if git clone --depth 1 "$1" KoiShot 2>&1; then
+              echo "source=$1" >> "$GITHUB_OUTPUT"
+              return 0
+            fi
+            rm -rf KoiShot
+            return 1
+          }
+          if [ -n "${{ vars.KOISHOT_REPO }}" ]; then
+            repo="${{ vars.KOISHOT_REPO }}"
+            case "$repo" in
+              *://*) url="$repo" ;;
+              *)     url="https://github.com/$repo.git" ;;
+            esac
+            clone_ok "$url" && exit 0
+          fi
+          clone_ok "https://gitee.com/zuiaibaicaiya/KoiShot.git" && exit 0
+          echo "::warning::取不到 KoiShot 源码（Gitee 对海外 runner 可能不可达）；本次只出 .node"
+          exit 1
       - name: Install Qt
-        if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        if: ${{ steps.koi.outcome == 'success' }}
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.0'
+          # KoiShot 的 find_package 需要 Svg / Multimedia / LinguistTools
           modules: 'qtmultimedia qtsvg qttools'
           cache: true
       # KoiShot 的 CMake 在 Linux 上要 X11/xcb、fontconfig、ALSA；Qt 的 xcb 平台插件
       # 还依赖一串 libxcb-*，少一个就是 QApplication 构造失败。
+      # ninja-build：KoiShot 有 ~400 个 TU，2 核 runner 上 make 串行会跑到超时。
       - name: Install Linux build dependencies
-        if: ${{ runner.os == 'Linux' && hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        if: ${{ runner.os == 'Linux' && steps.koi.outcome == 'success' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            ninja-build \
             libx11-xcb-dev libxkbcommon-x11-dev libxcb-icccm4-dev libxcb-image0-dev \
             libxcb-keysyms1-dev libxcb-randr0-dev libxcb-render-util0-dev \
             libxcb-shape0-dev libxcb-xinerama0-dev libxcb-xkb-dev \
             libgl1-mesa-dev libglu1-mesa-dev libfontconfig1-dev libfreetype6-dev \
             libpulse-dev libasound2-dev
       - name: Build capture core
-        if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        if: ${{ steps.koi.outcome == 'success' }}
+        # KoiShot 全量编译在 2 核 runner 上要一二十分钟，给足余量
+        timeout-minutes: 90
         shell: bash
         env:
           KOISHOT_SOURCE: ${{ github.workspace }}/KoiShot
@@ -153,7 +191,7 @@ jobs:
         run: npm run build:native -- --stage
 
       - name: Upload native runtime
-        if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        if: ${{ steps.koi.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.suffix }}

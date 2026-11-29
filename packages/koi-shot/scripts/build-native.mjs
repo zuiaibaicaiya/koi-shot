@@ -16,7 +16,7 @@
  *   2. 把库 + Qt 运行期 + 第三方运行期铺进目标目录。
  *   3. 自检平台插件是否到位（缺了宿主进程会直接 abort，且 JS 侧看不到异常）。
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -63,14 +63,19 @@ if (isWindows) {
     env: { ...process.env, KOISHOT_SOURCE: koiShotSource, KOISHOT_BUILD: koiShotBuild, QT_PREFIX: qtPrefix },
   })
 } else {
+  /* KoiShot 有 ~400 个 TU，被十余个目标重复编译。CI 的 runner 只有 2~4 核，
+     默认的 Unix Makefiles 串行跑能把这一步拖到半小时以上，所以有 ninja 就用 ninja。
+     macOS runner 自带 ninja；Linux 需 apt install ninja-build（workflow 里已装）。 */
+  const hasNinja = spawnSync('ninja', ['--version'], { stdio: 'ignore' }).status === 0
   run('cmake', [
     '-S', koiShotSource,
     '-B', koiShotBuild,
     '-DCMAKE_BUILD_TYPE=Release',
     `-DCMAKE_PREFIX_PATH=${qtPrefix}`,
     `-DCMAKE_PROJECT_INCLUDE=${join(nativeDir, 'KoiShotEmbed.cmake')}`,
+    ...(hasNinja ? ['-G', 'Ninja'] : []),
   ])
-  run('cmake', ['--build', koiShotBuild, '--target', 'koishot_core'])
+  run('cmake', ['--build', koiShotBuild, '--target', 'koishot_core', '--parallel'])
 }
 
 // ── 2. 收集产物 + 运行期依赖 ───────────────────────────────────────────
