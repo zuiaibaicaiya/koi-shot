@@ -34,6 +34,20 @@ const koiShotSource = resolve(process.env.KOISHOT_SOURCE ?? join(pkgRoot, '..', 
 const koiShotBuild = resolve(process.env.KOISHOT_BUILD ?? join(koiShotSource, 'build-embed'))
 const qtPrefix = process.env.QT_PREFIX ?? (isWindows ? 'C:/Qt' : '/usr/local/Qt')
 
+/**
+ * 全局快捷键（QHotkey）默认关掉。
+ *
+ * 两个原因：
+ *   1. QHotkey 在 thirdpart/ 下，而 thirdpart/ 不入库 —— CI 里没有它时 KoiShot 的
+ *      CMake 是**硬错误**（cmake/KoiShotQHotkey.cmake:56），configure 直接中断；
+ *      zxing 相比之下只是占位警告。
+ *   2. 嵌进 Node 之后，热键本来就该由宿主进程注册（Electron 用 globalShortcut），
+ *      core 里再抢一次会重复触发。
+ *
+ * 需要时用 KOISHOT_QHOTKEY=ON 打开（本机 thirdpart 齐全时才有意义）。
+ */
+const qhotkey = process.env.KOISHOT_QHOTKEY ?? 'OFF'
+
 /** npm 平台子包后缀，与 package.json 的 optionalDependencies / napi.targets 对应 */
 function platformSuffix() {
   const arch = process.arch // x64 | arm64
@@ -60,7 +74,13 @@ if (isWindows) {
   // 交给 cmd 脚本：MSVC 的 INCLUDE/LIB 必须先经 vcvars 准备好，
   // 在 Node 里手工拼这些环境变量既不可移植也没必要。
   run('cmd.exe', ['/c', join(nativeDir, 'build-windows.cmd')], {
-    env: { ...process.env, KOISHOT_SOURCE: koiShotSource, KOISHOT_BUILD: koiShotBuild, QT_PREFIX: qtPrefix },
+    env: {
+      ...process.env,
+      KOISHOT_SOURCE: koiShotSource,
+      KOISHOT_BUILD: koiShotBuild,
+      QT_PREFIX: qtPrefix,
+      KOISHOT_QHOTKEY: qhotkey,
+    },
   })
 } else {
   /* KoiShot 有 ~400 个 TU，被十余个目标重复编译。CI 的 runner 只有 2~4 核，
@@ -73,6 +93,7 @@ if (isWindows) {
     '-DCMAKE_BUILD_TYPE=Release',
     `-DCMAKE_PREFIX_PATH=${qtPrefix}`,
     `-DCMAKE_PROJECT_INCLUDE=${join(nativeDir, 'KoiShotEmbed.cmake')}`,
+    `-DKOISHOT_QHOTKEY=${qhotkey}`,
     ...(hasNinja ? ['-G', 'Ninja'] : []),
   ])
   run('cmake', ['--build', koiShotBuild, '--target', 'koishot_core', '--parallel'])

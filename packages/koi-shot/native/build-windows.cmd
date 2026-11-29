@@ -23,6 +23,9 @@ if "%KOISHOT_SOURCE%"=="" set "KOISHOT_SOURCE=%NATIVE_DIR%..\..\..\..\KoiShot"
 if "%KOISHOT_BUILD%"=="" set "KOISHOT_BUILD=%NATIVE_DIR%..\..\..\..\KoiShot\build-embed"
 if "%QT_PREFIX%"=="" set "QT_PREFIX=C:/Qt"
 if "%CONFIG%"=="" set "CONFIG=Release"
+rem thirdpart/ 不入库，QHotkey 缺失时 KoiShot 的 CMake 是硬错误（不是警告）。
+rem 嵌入场景下热键由宿主注册，core 里不需要，默认关掉。
+if "%KOISHOT_QHOTKEY%"=="" set "KOISHOT_QHOTKEY=OFF"
 
 if not exist "%KOISHOT_SOURCE%\CMakeLists.txt" (
     echo [koi-shot] KoiShot source not found: %KOISHOT_SOURCE%
@@ -56,7 +59,7 @@ if not exist "%NINJA_EXE%" set "NINJA_EXE=ninja"
 set "EMBED_MODULE=%NATIVE_DIR%KoiShotEmbed.cmake"
 
 echo [koi-shot] configure: %KOISHOT_SOURCE% -^> %KOISHOT_BUILD%
-"%CMAKE_EXE%" -S "%KOISHOT_SOURCE%" -B "%KOISHOT_BUILD%" -G Ninja -DCMAKE_MAKE_PROGRAM="%NINJA_EXE%" -DCMAKE_BUILD_TYPE=%CONFIG% -DCMAKE_PREFIX_PATH=%QT_PREFIX% -DCMAKE_PROJECT_INCLUDE="%EMBED_MODULE%"
+"%CMAKE_EXE%" -S "%KOISHOT_SOURCE%" -B "%KOISHOT_BUILD%" -G Ninja -DCMAKE_MAKE_PROGRAM="%NINJA_EXE%" -DCMAKE_BUILD_TYPE=%CONFIG% -DCMAKE_PREFIX_PATH=%QT_PREFIX% -DKOISHOT_QHOTKEY=%KOISHOT_QHOTKEY% -DCMAKE_PROJECT_INCLUDE="%EMBED_MODULE%"
 if errorlevel 1 exit /b 1
 
 echo [koi-shot] building koishot_core
