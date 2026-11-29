@@ -80,7 +80,7 @@
     "emnapi": "^2.0.0-alpha.5",
     "npm-run-all2": "^9.0.3",
     "oxfmt": "^0.80.0",
-    "oxlint": "^1.83.0",
+    "oxlint": "1.83.0",
     "prettier": "^3.9.6",
     "tinybench": "^6.2.0",
     "typescript": "^7.0.2"
