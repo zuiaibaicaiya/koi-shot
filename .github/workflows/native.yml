@@ -1,0 +1,229 @@
+name: Native
+
+# 这个包是 monorepo 里的 packages/koi-shot，而 GitHub 只认**仓库根**的
+# .github/workflows/ —— 所以真正生效的 workflow 在这里，不是包目录下那份。
+#
+# 它做三件事：
+#   1. check   静态检查 + 5 个目标的 cargo check（不链接，验证跨平台可编译性）
+#   2. build   五个目标各在自己的原生 runner 上产出 .node，并（在 KoiShot 可达时）
+#              构建 Qt 侧动态库 + Qt 运行期，一起打成 native-<suffix> 产物
+#   3. publish 主包 + 5 个平台子包；发布前用 check:staged 卡住缺 bin/ 的包
+#
+# 为什么不用交叉编译：macOS 从 Windows 编不出来，Linux 需要 zig；而 GHA 本来就
+# 提供三平台原生 runner，直接用更省事、也才是能出 bin/ 的唯一途径。
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+    paths-ignore:
+      - '**/*.md'
+      - '.workbuddy/**'
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_INCREMENTAL: '1'
+  MACOSX_DEPLOYMENT_TARGET: '10.13'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: packages/koi-shot
+
+jobs:
+  check:
+    name: Static checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/koi-shot/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: npm ci
+      - name: oxlint
+        run: npm run lint
+      - name: cargo fmt
+        run: cargo fmt -- --check
+      - name: clippy
+        run: cargo clippy
+      # cargo check 不链接，所以不需要交叉链接器；但它能把「某个目标上 cfg 写错 /
+      # 用了平台专属 API 却没加门」在编译期抓住。5 个目标的 std 会自动 rustup target add。
+      - name: Check all targets compile
+        run: npm run cross:check
+
+  build:
+    name: Build ${{ matrix.suffix }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: windows-latest, target: x86_64-pc-windows-msvc, suffix: win32-x64-msvc }
+          - { host: macos-latest, target: x86_64-apple-darwin, suffix: darwin-x64 }
+          - { host: macos-latest, target: aarch64-apple-darwin, suffix: darwin-arm64 }
+          - { host: ubuntu-latest, target: x86_64-unknown-linux-gnu, suffix: linux-x64-gnu, cross: '--use-napi-cross' }
+          - { host: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, suffix: linux-arm64-gnu, cross: '--use-napi-cross' }
+    runs-on: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # KoiShot 作为子模块时这一步就把 Qt 源码取下来了；没有子模块时 no-op
+          submodules: recursive
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/koi-shot/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            packages/koi-shot/target/
+          key: ${{ matrix.target }}-cargo-${{ hashFiles('packages/koi-shot/Cargo.lock') }}
+      - run: npm ci
+
+      - name: Build binding
+        run: npx napi build --platform --release --target ${{ matrix.target }} ${{ matrix.cross }}
+
+      # ── Qt 侧动态库（可选，取决于 KoiShot 是否可达）───────────────────
+      - name: Checkout KoiShot core (cross-repo fallback)
+        if: ${{ hashFiles('KoiShot/CMakeLists.txt') == '' && vars.KOISHOT_REPO != '' }}
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.KOISHOT_REPO }}
+          token: ${{ secrets.KOISHOT_TOKEN }}
+          path: KoiShot
+      - name: Install Qt
+        if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.2'
+          modules: 'qtmultimedia qtsvg qttools'
+          cache: true
+      # KoiShot 的 CMake 在 Linux 上要 X11/xcb、fontconfig、ALSA；Qt 的 xcb 平台插件
+      # 还依赖一串 libxcb-*，少一个就是 QApplication 构造失败。
+      - name: Install Linux build dependencies
+        if: ${{ runner.os == 'Linux' && hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-xcb-dev libxkbcommon-x11-dev libxcb-icccm4-dev libxcb-image0-dev \
+            libxcb-keysyms1-dev libxcb-randr0-dev libxcb-render-util0-dev \
+            libxcb-shape0-dev libxcb-xinerama0-dev libxcb-xkb-dev \
+            libgl1-mesa-dev libglu1-mesa-dev libfontconfig1-dev libfreetype6-dev \
+            libpulse-dev libasound2-dev
+      - name: Build capture core
+        if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        shell: bash
+        env:
+          KOISHOT_SOURCE: ${{ github.workspace }}/KoiShot
+          KOISHOT_BUILD: ${{ github.workspace }}/KoiShot/build-embed
+          QT_PREFIX: ${{ env.QT_ROOT_DIR }}
+        run: npm run build:native -- --stage
+
+      - name: Upload binding
+        uses: actions/upload-artifact@v4
+        with:
+          name: bindings-${{ matrix.suffix }}
+          path: packages/koi-shot/koi-shot.*.node
+          if-no-files-found: error
+      - name: Upload native runtime
+        if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.suffix }}
+          path: packages/koi-shot/npm/${{ matrix.suffix }}/bin
+          if-no-files-found: error
+
+  # 冒烟：把 .node 与 bin/ 按发布布局摆好后 require 一次。
+  # isSupported() 会真的 dlopen koishot_core 并解析 Qt 依赖 —— 这一步能抓住
+  # 「依赖没凑齐 / 平台插件缺失」这类在用户机器上才炸的问题，且不需要显示器。
+  smoke:
+    name: Smoke ${{ matrix.suffix }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: windows-latest, suffix: win32-x64-msvc }
+          - { host: macos-latest, suffix: darwin-arm64 }
+          - { host: ubuntu-latest, suffix: linux-x64-gnu }
+    runs-on: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: bindings-${{ matrix.suffix }}
+          path: packages/koi-shot
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          # upload 的 path 末段是 bin/，所以产物根就是 bin/；下载到包根正好落在
+          # packages/koi-shot/bin/。若写成 .../bin 会变成 bin/bin。
+          name: native-${{ matrix.suffix }}
+          path: packages/koi-shot
+        continue-on-error: true
+      - name: fail if the native core could not load
+        run: |
+          node -e "
+            const k = require('./index.js');
+            const info = k.isSupported();
+            if (!info.supported) { console.error('原生库加载失败：' + info.reason); process.exit(1); }
+            console.log('ok');
+          "
+
+  publish:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/koi-shot/package-lock.json
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages/koi-shot/artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: packages/koi-shot/native-artifacts
+          if-no-files-found: ignore
+      - name: Move bindings into platform dirs
+        run: npm run artifacts
+      - name: Assemble platform packages
+        run: npm run assemble
+      - name: Verify staged packages
+        run: npm run check:staged
+      - name: Publish
+        run: |
+          npm config set provenance true
+          echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >> ~/.npmrc
+          npm publish --access public
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

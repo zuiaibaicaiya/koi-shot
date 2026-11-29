@@ -141,7 +141,7 @@ npm publish             # prepublishOnly 会先跑 check:staged，再 napi prepu
 `check:staged` 是刻意的硬门槛：`npm publish` 本身不会检查 `bin/` 在不在，
 少一个的后果是用户 `require` 时才炸，且报错毫无指向性。
 
-CI（`.github/workflows/CI.yml`）里原生库的构建按仓库变量开关：
+CI（仓库根 `.github/workflows/native.yml`）里原生库的构建按仓库变量开关：
 
 - `vars.KOISHOT_REPO`（如 `your-org/KoiShot`）+ `secrets.KOISHOT_TOKEN`
 - 配了才会 checkout KoiShot、装 Qt、跑 `build:native --stage` 并上传 `native-<suffix>` 产物；
@@ -244,7 +244,7 @@ git add -A && git commit -m "feat: native capture bindings"
 git push -u origin master
 ```
 
-`push` 到 main 或开 PR 会触发 `.github/workflows/CI.yml`。
+`push` 到 main/master 或开 PR 会触发**仓库根**的 `.github/workflows/native.yml`。
 
 ### 3. CI 会做什么
 
