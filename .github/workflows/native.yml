@@ -129,23 +129,19 @@ jobs:
 
       # 先把 KoiShot 源码抓到 <workspace>/KoiShot。三个来源，按优先级：
       #   1) 仓库变量 KOISHOT_REPO（指向 GitHub 镜像最可靠）
-      #   2) Gitee 上游（海外 runner 实测拿不到，见下）
+      #   2) Gitee 上游（海外 runner 实测拿不到）
       #   3) 仓库内的源码快照 native/vendor/koishot-src.tar.gz
-      # 用 continue-on-error + id，后续步骤靠 steps.koi.outcome 判断，
-      # 这样取不到源码时不会连累 .node 的构建与上传。
+      # 是否成功写成 step output（available），不是靠步骤的 success/failure：
+      # 之前用 continue-on-error + outcome，结果一个只负责打印的 Report 步骤在
+      # Windows 上失败后，把后面的 Install Qt 整条链一起挡掉了，看起来像「源码
+      # 没取到」。现在脚本永远 exit 0，判据只有 available 这一个。
       - name: Fetch KoiShot source
         id: koi
-        continue-on-error: true
         # 用 Node 而不是 bash：Windows runner 上 tar 的 -C 参数是 Windows 绝对路径，
         # 与 MSYS 的路径转换会打架（实测 win32 连快照都没解出来，Linux/mac 正常）。
         run: node scripts/fetch-koishot.mjs
-      - name: Report KoiShot source
-        if: ${{ steps.koi.outcome == 'success' }}
-        run: |
-          echo "KoiShot 来源: ${{ steps.koi.outputs.source }}"
-          grep -E '^(commit|generated):' packages/koi-shot/native/vendor/koishot-src.txt 2>/dev/null || true
       - name: Install Qt
-        if: ${{ steps.koi.outcome == 'success' }}
+        if: ${{ steps.koi.outputs.available == 'true' }}
         uses: jurplel/install-qt-action@v4
         with:
           # 必须 6.12.1：实测 Qt 官方仓库里 qt6_6120 只有 Windows 的 msvc2022_64，
@@ -161,7 +157,7 @@ jobs:
       # 还依赖一串 libxcb-*，少一个就是 QApplication 构造失败。
       # ninja-build：KoiShot 有 ~400 个 TU，2 核 runner 上 make 串行会跑到超时。
       - name: Install Linux build dependencies
-        if: ${{ runner.os == 'Linux' && steps.koi.outcome == 'success' }}
+        if: ${{ runner.os == 'Linux' && steps.koi.outputs.available == 'true' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -172,7 +168,7 @@ jobs:
             libgl1-mesa-dev libglu1-mesa-dev libfontconfig1-dev libfreetype6-dev \
             libpulse-dev libasound2-dev
       - name: Build capture core
-        if: ${{ steps.koi.outcome == 'success' }}
+        if: ${{ steps.koi.outputs.available == 'true' }}
         # KoiShot 全量编译在 2 核 runner 上要一二十分钟，给足余量
         timeout-minutes: 90
         shell: bash
@@ -192,7 +188,7 @@ jobs:
           fi
 
       - name: Upload native runtime
-        if: ${{ steps.koi.outcome == 'success' }}
+        if: ${{ steps.koi.outputs.available == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.suffix }}

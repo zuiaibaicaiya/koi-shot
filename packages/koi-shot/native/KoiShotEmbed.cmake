@@ -50,6 +50,14 @@ function(koishot_embed_add_targets)
             "koishot_app 目标不存在：CMAKE_PROJECT_INCLUDE 指向的模块没能在 KoiShot 顶层生效")
     endif()
 
+    # koishot_app 是 OBJECT 库，KoiShot 自己没开 POSITION_INDEPENDENT_CODE。
+    # 把这些 .o 直接链进共享库时，aarch64 的链接器比 x86_64 严格得多：
+    #   relocation R_AARCH64_ADR_PREL_PG_HI21 against symbol `_ZTV11NumberShape'
+    #   ... recompile with -fPIC
+    # x64 侥幸能过（所以 linux-x64-gnu 一直没暴露），arm64 必失败。
+    # 开在 koishot_app 上而不是全局，只影响被复用的这批对象。
+    set_target_properties(koishot_app PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
     set(_embed "${KOISHOT_EMBED_DIR}")
     set(_sources
         "${_embed}/embed/koishot_embed.cpp"

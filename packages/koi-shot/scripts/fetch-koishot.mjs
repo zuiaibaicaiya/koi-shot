@@ -13,7 +13,7 @@
  *   3. 仓库内快照 native/vendor/koishot-src.tar.gz ← CI 实际走的这条
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -24,8 +24,22 @@ const marker = join(target, 'CMakeLists.txt')
 
 const ok = () => existsSync(marker)
 
+/**
+ * 是否可用写成 step output，而不是靠步骤的 success/failure。
+ *
+ * 原先用 `continue-on-error` + `steps.koi.outcome`，但 GitHub 上「前一步失败」
+ * 会让后续步骤被跳过 —— 一个只为打印信息的 Report 步骤在 Windows 上用 pwsh
+ * 跑 grep（不存在）失败，结果把 Install Qt 整条链挡掉了，表现成「源码没取到」。
+ * 现在本脚本永远 exit 0，可用性只看这个 output，判据单一。
+ */
+function setAvailable(value) {
+  const file = process.env.GITHUB_OUTPUT
+  if (file) appendFileSync(file, `available=${value}\n`)
+}
+
 if (ok()) {
   console.log('[koi-shot] KoiShot 源码已就位，跳过获取')
+  setAvailable('true')
   process.exit(0)
 }
 
@@ -46,6 +60,7 @@ for (const url of cloneSources) {
     })
     if (ok()) {
       console.log(`[koi-shot] 源码来自 ${url}`)
+      setAvailable('true')
       process.exit(0)
     }
   } catch {
@@ -65,11 +80,15 @@ if (existsSync(snapshot)) {
   }
   if (ok()) {
     console.log('[koi-shot] 源码来自仓库内快照')
+    setAvailable('true')
     process.exit(0)
   }
   console.error('[koi-shot] 快照已解压，但仍找不到 KoiShot/CMakeLists.txt')
 }
 
-/* 走 ::error:: 让它成为 check-run annotation —— 公开仓库的 job 日志匿名读不到 */
-console.log('::error title=KoiShot 源码不可用::clone 与快照都失败，本次只出 .node')
-process.exit(1)
+/* 不是 fail-fast：只出 .node 也是合法产物，所以这里仍然 exit 0，
+   由 available=false 让依赖它的步骤自己跳过。::warning:: 会成为 check-run
+   annotation —— 公开仓库的 job 日志匿名读不到，annotation 是唯一可见通道。 */
+console.log('::warning title=KoiShot 源码不可用::clone 与快照都失败，本次只出 .node')
+setAvailable('false')
+process.exit(0)
