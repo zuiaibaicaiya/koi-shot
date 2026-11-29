@@ -196,14 +196,20 @@ jobs:
           name: native-${{ matrix.suffix }}
           path: packages/koi-shot
         continue-on-error: true
-      - name: fail if the native core could not load
+      # 只有拿到 native-<suffix> 产物时才真正验证（KoiShot 未接入 CI 时这一步会跳过）。
+      # isSupported() 会 dlopen koishot_core 并解析 Qt 依赖 —— 不需要显示器，正好适合 CI。
+      - name: Verify native core loads
+        if: ${{ hashFiles('packages/koi-shot/bin/**') != '' }}
         run: |
           node -e "
             const k = require('./index.js');
             const info = k.isSupported();
             if (!info.supported) { console.error('原生库加载失败：' + info.reason); process.exit(1); }
-            console.log('ok');
+            console.log('原生库加载成功');
           "
+      - name: Native runtime not available
+        if: ${{ hashFiles('packages/koi-shot/bin/**') == '' }}
+        run: echo "::warning::没有 native-${{ matrix.suffix }} 产物（KoiShot 未接入 CI），跳过加载验证"
 
   publish:
     name: Publish
