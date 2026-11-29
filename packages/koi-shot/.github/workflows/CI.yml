@@ -1,0 +1,346 @@
+name: CI
+env:
+  DEBUG: napi:*
+  APP_NAME: koi-shot
+  MACOSX_DEPLOYMENT_TARGET: '10.13'
+  CARGO_INCREMENTAL: '1'
+'on':
+  push:
+    branches:
+      - main
+    tags-ignore:
+      - '**'
+    paths-ignore:
+      - '**/*.md'
+      - LICENSE
+      - '**/*.gitignore'
+      - .editorconfig
+      - docs/**
+  pull_request: null
+  # 手动触发：首次接入时先跑一次 build，确认三个平台都能出 native-* 产物
+  workflow_dispatch: null
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: 'npm'
+      - name: Install
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Install dependencies
+        run: npm ci
+      - name: Oxlint
+        run: npm run lint
+      - name: Cargo fmt
+        run: cargo fmt -- --check
+      - name: Clippy
+        run: cargo clippy
+      # cargo check 不链接，所以不需要任何交叉链接器 —— 但它能把「某个目标上
+      # cfg 分支写错 / 用了平台专属 API 却没加门」这类问题在编译期就暴露出来。
+      # 5 个目标的 std 会在这里自动 rustup target add。
+      - name: Check all targets compile
+        run: npm run cross:check
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - host: macos-latest
+            target: x86_64-apple-darwin
+            suffix: darwin-x64
+            build: npm run build -- --target x86_64-apple-darwin
+          - host: windows-latest
+            build: npm run build -- --target x86_64-pc-windows-msvc
+            target: x86_64-pc-windows-msvc
+            suffix: win32-x64-msvc
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            suffix: linux-x64-gnu
+            build: npm run build -- --target x86_64-unknown-linux-gnu --use-napi-cross
+          - host: macos-latest
+            target: aarch64-apple-darwin
+            suffix: darwin-arm64
+            build: npm run build -- --target aarch64-apple-darwin
+          - host: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            suffix: linux-arm64-gnu
+            build: npm run build -- --target aarch64-unknown-linux-gnu
+    name: stable - ${{ matrix.settings.target }} - node@24
+    runs-on: ${{ matrix.settings.host }}
+    steps:
+      # submodules: recursive 让「KoiShot 作为子模块」这条路径开箱可用；
+      # 没有 .gitmodules 时它是 no-op。
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: 'npm'
+      - name: Install
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.settings.target }}
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            ~/.napi-rs
+            .cargo-cache
+            target/
+          key: ${{ matrix.settings.target }}-cargo-${{ matrix.settings.host }}
+      - uses: mlugg/setup-zig@v2
+        if: ${{ contains(matrix.settings.target, 'musl') }}
+        with:
+          version: 0.15.2
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@v2
+        if: ${{ contains(matrix.settings.target, 'musl') }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          tool: cargo-zigbuild
+      - name: Setup toolchain
+        run: ${{ matrix.settings.setup }}
+        if: ${{ matrix.settings.setup }}
+        shell: bash
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: ${{ matrix.settings.build }}
+        shell: bash
+      # ── Qt 侧的原生库（koishot_core + Qt 运行期）──────────────────────
+      # KoiShot 需要用下面两种方式之一出现在 workspace/KoiShot：
+      #   A) git submodule（推荐，版本可钉死）—— 上面的 checkout 已带 submodules: recursive；
+      #   B) 独立私有仓库 —— 配 vars.KOISHOT_REPO + secrets.KOISHOT_TOKEN，由下面这步拉取。
+      # 两者都没有时跳过原生构建，Rust 绑定照常产出；发布前的 check:staged 会拦下缺 bin/ 的包。
+      - name: Checkout KoiShot core (cross-repo)
+        if: ${{ hashFiles('KoiShot/CMakeLists.txt') == '' && vars.KOISHOT_REPO != '' }}
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.KOISHOT_REPO }}
+          token: ${{ secrets.KOISHOT_TOKEN }}
+          path: KoiShot
+      - name: Install Qt
+        if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.2'
+          modules: 'qtmultimedia qtsvg qttools'
+          cache: true
+      # KoiShot 的 CMake 在 Linux 上要 X11/xcb、fontconfig、ALSA 等系统库；
+      # Qt 的 xcb 平台插件还依赖一串 libxcb-* —— 少一个就是 QApplication 构造失败。
+      - name: Install Linux build dependencies
+        if: ${{ runner.os == 'Linux' && hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-xcb-dev libxkbcommon-x11-dev libxcb-icccm4-dev libxcb-image0-dev \
+            libxcb-keysyms1-dev libxcb-randr0-dev libxcb-render-util0-dev \
+            libxcb-shape0-dev libxcb-xinerama0-dev libxcb-xkb-dev \
+            libgl1-mesa-dev libglu1-mesa-dev libfontconfig1-dev libfreetype6-dev \
+            libpulse-dev libasound2-dev
+      - name: Build capture core
+        if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        run: npm run build:native -- --stage
+        shell: bash
+        env:
+          KOISHOT_SOURCE: ${{ github.workspace }}/KoiShot
+          KOISHOT_BUILD: ${{ github.workspace }}/KoiShot/build-embed
+          QT_PREFIX: ${{ env.QT_ROOT_DIR }}
+      - name: Upload native runtime
+        if: ${{ hashFiles('KoiShot/CMakeLists.txt') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.settings.suffix }}
+          path: npm/${{ matrix.settings.suffix }}/bin
+          if-no-files-found: error
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bindings-${{ matrix.settings.target }}
+          path: |
+            ${{ env.APP_NAME }}.*.node
+            ${{ env.APP_NAME }}.*.wasm
+          if-no-files-found: error
+  test-macOS-windows-binding:
+    name: Test bindings on ${{ matrix.settings.target }} - node@${{ matrix.node }}
+    needs:
+      - build
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - host: windows-latest
+            target: x86_64-pc-windows-msvc
+            architecture: x64
+          - host: macos-latest
+            target: aarch64-apple-darwin
+            architecture: arm64
+          - host: macos-latest
+            target: x86_64-apple-darwin
+            architecture: x64
+        node:
+          - '22'
+          - '24'
+          - '26'
+    runs-on: ${{ matrix.settings.host }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: 'npm'
+          architecture: ${{ matrix.settings.architecture }}
+      - name: Install dependencies
+        run: npm ci
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: bindings-${{ matrix.settings.target }}
+          path: .
+      - name: List packages
+        run: ls -R .
+        shell: bash
+      - name: Test bindings
+        run: npm test
+  test-linux-binding:
+    name: Test ${{ matrix.target }} - node@${{ matrix.node }}
+    needs:
+      - build
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+        node:
+          - '22'
+          - '24'
+          - '26'
+        exclude:
+          - target: armv7-unknown-linux-gnueabihf
+            node: '24'
+          - target: armv7-unknown-linux-gnueabihf
+            node: '26'
+    runs-on: ${{ contains(matrix.target, 'aarch64') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: 'npm'
+      - name: Output docker params
+        id: docker
+        run: |
+          node -e "
+            if ('${{ matrix.target }}'.startsWith('aarch64')) {
+              console.log('PLATFORM=linux/arm64')
+            } else if ('${{ matrix.target }}'.startsWith('armv7')) {
+              console.log('PLATFORM=linux/arm/v7')
+            } else {
+              console.log('PLATFORM=linux/amd64')
+            }
+          " >> $GITHUB_OUTPUT
+          node -e "
+            if ('${{ matrix.target }}'.endsWith('-musl')) {
+              console.log('IMAGE=node:${{ matrix.node }}-alpine')
+            } else {
+              console.log('IMAGE=node:${{ matrix.node }}-slim')
+            }
+          " >> $GITHUB_OUTPUT
+      - name: Install dependencies
+        run: npm ci
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: bindings-${{ matrix.target }}
+          path: .
+      - name: List packages
+        run: ls -R .
+        shell: bash
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+        if: ${{ contains(matrix.target, 'armv7') }}
+        with:
+          platforms: all
+      - run: docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
+        if: ${{ contains(matrix.target, 'armv7') }}
+      - name: Test bindings
+        uses: tj-actions/docker-run@v2
+        with:
+          image: ${{ steps.docker.outputs.IMAGE }}
+          name: test-bindings-${{ matrix.target }}
+          options: -v ${{ github.workspace }}:${{ github.workspace }} -w ${{ github.workspace }} --platform ${{ steps.docker.outputs.PLATFORM }}
+          args: npm run test
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    needs:
+      - lint
+      - test-macOS-windows-binding
+      - test-linux-binding
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: 'npm'
+      - name: Install dependencies
+        run: npm ci
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Move artifacts
+        run: npm run artifacts
+      - name: Download native runtimes
+        uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: native-artifacts
+          if-no-files-found: ignore
+      - name: Assemble platform packages
+        run: node scripts/assemble-artifacts.mjs
+      - name: Verify staged packages
+        run: npm run check:staged
+      - name: List packages
+        run: ls -R ./npm
+        shell: bash
+      - name: Publish
+        run: |
+          npm config set provenance true
+          if git log -1 --pretty=%B | grep "^[0-9]\+\.[0-9]\+\.[0-9]\+$";
+          then
+            echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >> ~/.npmrc
+            npm publish --access public
+          elif git log -1 --pretty=%B | grep "^[0-9]\+\.[0-9]\+\.[0-9]\+";
+          then
+            echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >> ~/.npmrc
+            npm publish --tag next --access public
+          else
+            echo "Not a release, skipping publish"
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

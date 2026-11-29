@@ -1,0 +1,25 @@
+[package]
+authors = ["LongYinan <lynweklm@gmail.com>"]
+edition = "2021"
+name = "koi_shot"
+version = "0.1.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi-derive = "3.6.5"
+# 运行时 dlopen：本 crate 不在编译期链接 Qt，也不需要 koishot_core 的 import lib。
+# 好处是 CI 不需要 Qt 就能编出 .node，且换库/换路径不用重编。
+libloading = "0.9"
+
+[dependencies.napi]
+version = "3.12.4"
+features = ["napi9"]
+
+[build-dependencies]
+napi-build = "2.4.2"
+
+[profile.release]
+lto = true
+strip = "symbols"

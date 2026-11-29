@@ -1,0 +1,11 @@
+# 说明：交叉编译**不需要**在这里配置 linker / rustflags。
+# napi-rs 的 CLI 会按标记自动处理：
+#   --use-napi-cross  → 从 npm 下载 gcc 交叉工具链，设置 CC/AR/CFLAGS/sysroot
+#   -x                → 改走 cargo-zigbuild / cargo-xwin，工具链由它们接管
+# 手写 linker 只会和 CLI 抢参数。规则见 https://napi.rs/docs/cross-build
+#
+# 下面这条是**另一个目的**：Windows 上把 CRT 静态链进 .node，
+# 用户机器就不需要预装 VC++ 运行库。代价是每个架构要各配一条 ——
+# 目前只发布 win32-x64，因此没有 arm64 条目。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

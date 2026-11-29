@@ -1,0 +1,34 @@
+{
+  "name": "koi-shot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vue-tsc && rsbuild build",
+    "check": "biome check --write",
+    "dev": "rsbuild",
+    "format": "biome format --write",
+    "preview": "rsbuild preview",
+    "start": "electron dist-electron/main/main.js",
+    "test": "rstest",
+    "test:watch": "rstest --watch"
+  },
+  "dependencies": {
+    "vue": "^3.5.46"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@rsbuild/core": "^2.3.5",
+    "@rsbuild/plugin-vue": "^2.0.1",
+    "@rstest/adapter-rsbuild": "^0.12.6",
+    "@rstest/core": "^0.12.6",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@types/node": "^26.6.6",
+    "@vue/test-utils": "^2.6.0",
+    "electron": "^45.5.0",
+    "happy-dom": "^21.0.4",
+    "typescript": "^6.0.3",
+    "vue-tsc": "^3.3.14"
+  }
+}

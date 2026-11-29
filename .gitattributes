@@ -1,0 +1,16 @@
+# 统一换行：源码一律 LF，避免 Windows 上签出后整仓 diff。
+* text=auto eol=lf
+
+# 批处理必须 CRLF —— cmd.exe 用 LF 会解析错乱（本次踩过：脚本被逐行当成命令）。
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# 二进制/大文件别被当文本处理
+*.png binary
+*.jpg binary
+*.ico binary
+*.node binary
+*.dll binary
+*.dylib binary
+*.so binary
+*.wasm binary
