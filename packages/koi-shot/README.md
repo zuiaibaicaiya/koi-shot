@@ -248,14 +248,23 @@ npm run vendor:koishot        # 默认读 ../../../KoiShot
 
 ### 2. Qt 版本与模块
 
-装 **6.12.1**，不是 6.12.0：官方仓库里 `qt6_6120` 只有 Windows 的
-`msvc2022_64`，`linux_x64` / `mac_x64` 下的 `qt6_6120` 目录是空的 ——
-6.12.0 从未在这两个平台发布二进制包。
+装 **6.10.1**，用 `aqtinstall` 直接装（不是 `jurplel/install-qt-action`）。两个原因：
+
+1. **Windows 上的 6.11+ 装不了**：从 6.11 起 Qt 的 Windows 仓库改成
+   `qt6_6121/qt6_6121_msvc2022_64/` 这种按 arch 分子目录的布局，而 aqtinstall
+   3.3.0（最新）只认 `qt6_6121/qt6_6121/` 的旧布局，`install-qt` 直接报
+   `Failed to locate XML data for Qt version '6.12.1'`（`--base` 指过去也没用）。
+   6.10.1 是 Windows 上 aqt 能装的最高版本，三平台都有。
+2. **action 在 Windows 上会拿错 Python**：`install-qt-action` 解析到 runner 自带的
+   Python 3.15，aqtinstall 3.3 不支持它而 exit 1；`setup-python` 也改不动它的解析。
 
 `modules` 只写 `qtmultimedia`。**`qtsvg` 与 `qttools`（`LinguistTools` 在这里）
 属于 base 包**：三个平台的 base 包 `DownloadableArchives` 都含 `qtsvg-*.7z` /
 `qttools-*.7z`。把它们写进 modules 会让 aqt 去找不存在的
-`qt.qt6.6121.addons.qtsvg` 而报错。
+`qt.qt6.<ver>.addons.qtsvg` 而报错。
+
+安装后落盘目录名与 arch 不同（`gcc_64` / `macos` / `msvc2022_64`），脚本按平台
+映射后再用 `Qt6Config.cmake` 反推兜底，不硬编码。
 
 ### 3. CI 会做什么
 

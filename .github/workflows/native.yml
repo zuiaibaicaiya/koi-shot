@@ -266,10 +266,12 @@ jobs:
         continue-on-error: true
       - uses: actions/download-artifact@v4
         with:
-          # upload 的 path 末段是 bin/，所以产物根就是 bin/；下载到包根正好落在
-          # packages/koi-shot/bin/。若写成 .../bin 会变成 bin/bin。
+          # upload 的 path 是 .../<suffix>/bin，artifact 里**不保留 bin 这一层**
+          # （产物根就是 bin 的内容）。所以要显式落到 bin/ 下 —— 运行时
+          # locate_core() 找的是「与 .node 同目录的 bin/」，落到包根会变成
+          # 找不到库，而 smoke 会误判成「没有产物」直接跳过。
           name: native-${{ matrix.suffix }}
-          path: packages/koi-shot
+          path: packages/koi-shot/bin
         continue-on-error: true
       # 只有拿到 native-<suffix> 产物时才真正验证（KoiShot 未接入 CI 时这一步会跳过）。
       # isSupported() 会 dlopen koishot_core 并解析 Qt 依赖 —— 不需要显示器，正好适合 CI。
